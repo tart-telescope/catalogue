@@ -2,12 +2,14 @@
 
 import datetime
 import json
+import sys
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
 
-from tart_client import CatalogueClient, gmst_rad, julian_day
+from tart_client import CatalogueClient, cli, gmst_rad, julian_day
 
 VECTORS_PATH = (
     Path(__file__).parent.parent.parent / "test-vectors" / "test_vectors.json"
@@ -394,3 +396,55 @@ def test_horizontal_name_regex_filters():
             assert "GPS" in sat["name"]
     finally:
         client.fetch_tles = original_fetch
+
+
+# ---------------------------------------------------------------------------
+# CLI smoke tests (issue #16).
+#
+# These drive main() end-to-end through argparse so the --date converter is
+# exercised exactly as a user hits it. The library tests above call methods
+# directly and never touched main(), which is how a raw-string --date slipped
+# through to client.ecef_positions() and crashed with
+# AttributeError: 'str' object has no attribute 'tzinfo'.
+# ---------------------------------------------------------------------------
+
+def test_cli_date_flag_is_converted_to_a_datetime():
+    """--date must reach the client methods as a datetime, not a str."""
+    fake = mock.MagicMock()
+    fake.ecef_positions.return_value = [{"name": "TEST"}]
+    argv = ["cli", "--date", "2026-10-29T04:37:33Z", "ecef"]
+    with mock.patch.object(cli, "CatalogueClient", return_value=fake):
+        with mock.patch.object(sys, "argv", argv):
+            cli.main()
+
+    assert fake.ecef_positions.called
+    dt = fake.ecef_positions.call_args.kwargs["dt"]
+    assert isinstance(dt, datetime.datetime), f"--date came through as {type(dt)}"
+    assert dt.tzinfo is not None, "naive datetime should have been localised"
+    assert dt == datetime.datetime(2026, 10, 29, 4, 37, 33, tzinfo=datetime.timezone.utc)
+
+
+def test_cli_rejects_a_malformed_date_before_any_network():
+    """A bad --date must fail in argparse, not crash deeper in the client."""
+    fake_cls = mock.MagicMock()
+    argv = ["cli", "--date", "not-a-date", "ecef"]
+    with mock.patch.object(cli, "CatalogueClient", fake_cls):
+        with mock.patch.object(sys, "argv", argv):
+            with pytest.raises(SystemExit) as excinfo:
+                cli.main()
+    assert excinfo.value.code != 0
+    # argparse must reject it before a client is ever constructed.
+    fake_cls.assert_not_called()
+
+
+def test_cli_without_a_date_defaults_to_now():
+    """No --date: the client should get None (meaning 'now'), not a str."""
+    fake = mock.MagicMock()
+    fake.ecef_positions.return_value = []
+    argv = ["cli", "ecef"]
+    with mock.patch.object(cli, "CatalogueClient", return_value=fake):
+        with mock.patch.object(sys, "argv", argv):
+            cli.main()
+
+    assert fake.ecef_positions.called
+    assert fake.ecef_positions.call_args.kwargs["dt"] is None

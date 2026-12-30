@@ -85,6 +85,11 @@ def main():
     )
     parser.add_argument(
         "--date",
+        # Parse here so subcommands always receive a datetime, never the raw
+        # string (issue #16: a string --date crashed inside ecef_positions()
+        # with AttributeError: 'str' object has no attribute 'tzinfo').
+        # Python >= 3.11 (the package floor) accepts a trailing "Z".
+        type=datetime.datetime.fromisoformat,
         default=None,
         help="UTC date in ISO format (default: now)",
     )
