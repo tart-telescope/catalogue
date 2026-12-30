@@ -25,6 +25,21 @@
     replaced by a bare timestamp
   - existence-check and download are serialised per cache, so concurrent
     requests cannot duplicate a download or race the failure throttle
+- Python client CLI: `--date` is now parsed with `datetime.datetime.fromisoformat`
+  (issue #16). Previously it reached the client methods as a raw string and
+  crashed inside `ecef_positions()` / `count_satellites()` with
+  `AttributeError: 'str' object has no attribute 'tzinfo'`. The trailing `Z`
+  form is accepted (Python ≥ 3.11, the package floor), a malformed date is
+  rejected by argparse before any network call, and CLI smoke tests now drive
+  `main()` end-to-end.
+- Rust client `celestial_positions()` now reports GCRS RA/Dec, not raw TEME
+  (issue #17). The ECEF position is rotated back to TEME with `-GMST` and then
+  into the geocentric celestial reference frame (IAU 2006 precession plus a
+  truncated nutation series) in the new `tart-catalogue-core::frames` module,
+  before RA/Dec are computed. TEME and GCRS drift apart by ~0.3-0.6° at current
+  epochs (and keep growing), so quoting TEME RA/Dec as celestial coordinates
+  mislabels every satellite. The `tart-catalogue-core` and client reference-vector
+  tests now pin the celestial values against the astropy vectors to 0.01°.
 
 ### Changed
 - Docker Compose log rotation raised from 1 MB × 2 to 10 MB × 5 files: the
