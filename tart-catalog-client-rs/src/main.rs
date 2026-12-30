@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use tart_catalogue_core::propagation::{self, Propagator};
-use tart_catalogue_core::{geo, time};
+use tart_catalogue_core::{frames, geo, time};
 
 /// A TLE record as returned by the /ephemerides endpoint.
 ///
@@ -421,13 +421,18 @@ impl CatalogueClient {
     }
 
     /// Return celestial (RA/Dec) positions derived from ECEF.
+    ///
+    /// The ECEF position is rotated back to TEME with `-GMST`, then TEME is
+    /// rotated into GCRS (precession + nutation, issue #17): RA/Dec in TEME
+    /// drift from the J2000-aligned frame by ~0.3-0.6 degrees at current
+    /// epochs, so quoting them as-is would mislabel every satellite.
     async fn celestial_positions(
         &mut self,
         query_date: &DateTime<Utc>,
         dates: &[DateTime<Utc>],
     ) -> Result<Vec<CelestialPosition>, Box<dyn Error>> {
         let states = self._propagate_ecef(query_date, dates).await?;
-        // Pre-compute reverse rotations (ECEF -> inertial)
+        // Pre-compute reverse rotations (ECEF -> TEME)
         let rev_rotations: HashMap<DateTime<Utc>, (f64, f64)> = dates
             .iter()
             .map(|d| {
@@ -441,14 +446,15 @@ impl CatalogueClient {
             let &(s_ang, c_ang) = rev_rotations.get(&s.date).ok_or_else(|| {
                 format!("no rotation cached for {}", s.date.to_rfc3339())
             })?;
-            let inertial = geo::rotate_z_sc(s.position, (s_ang, c_ang));
-            let r = (inertial[0].powi(2) + inertial[1].powi(2) + inertial[2].powi(2)).sqrt();
-            let ra = inertial[1].atan2(inertial[0]);
+            let teme = geo::rotate_z_sc(s.position, (s_ang, c_ang));
+            let gcrs = frames::teme_to_gcrs(teme, s.date.timestamp() as f64);
+            let r = (gcrs[0].powi(2) + gcrs[1].powi(2) + gcrs[2].powi(2)).sqrt();
+            let ra = gcrs[1].atan2(gcrs[0]);
             results.push(CelestialPosition {
                 name: s.name,
                 date: s.date.to_rfc3339(),
                 ra_hours: round(ra_hours(ra), 6),
-                dec_degrees: round(dec_from_rad(inertial[2] / r), 6),
+                dec_degrees: round(dec_from_rad(gcrs[2] / r), 6),
                 distance_km: round(r, 1),
                 jy: s.jy,
                 code: s.code,
@@ -725,6 +731,8 @@ mod tests {
         date: String,
         teme_km: [f64; 3],
         ecef_km: [f64; 3],
+        ra_hours: f64,
+        dec_degrees: f64,
     }
 
     #[derive(serde::Deserialize)]
@@ -820,6 +828,46 @@ mod tests {
                     d.ecef_km[i]
                 );
             }
+        }
+    }
+
+    /// Celestial positions must come out in GCRS, not raw TEME (issue #17):
+    /// ECEF -> +GMST -> TEME -> precession/nutation -> GCRS -> RA/Dec, and
+    /// the result must match the astropy reference to the 0.01 deg tolerance
+    /// the Python client enforces.
+    #[test]
+    fn test_celestial_matches_astropy_vectors() {
+        let v = load_test_vectors();
+        let states = vector_ecef_states(&v);
+        assert_eq!(states.len(), v.dates.len());
+
+        for (s, d) in states.iter().zip(v.dates.iter()) {
+            // The same two rotations celestial_positions() performs.
+            let ang = time::gmst_deg(s.date.timestamp() as f64).to_radians();
+            let (sa, ca) = ang.sin_cos();
+            let teme = geo::rotate_z_sc(s.position, (sa, ca));
+            let gcrs = frames::teme_to_gcrs(teme, s.date.timestamp() as f64);
+
+            let got_ra = ra_hours(gcrs[1].atan2(gcrs[0]));
+            let got_dec = dec_from_rad(gcrs[2]
+                / (gcrs[0].powi(2) + gcrs[1].powi(2) + gcrs[2].powi(2)).sqrt());
+
+            // Wrap the RA difference into [-12, 12) hours.
+            let d_ra = (got_ra - d.ra_hours + 12.0).rem_euclid(24.0) - 12.0;
+            assert!(
+                d_ra.abs() < 0.01,
+                "RA at {}: got {:.6} h, want {:.6} h",
+                d.date,
+                got_ra,
+                d.ra_hours
+            );
+            assert!(
+                (got_dec - d.dec_degrees).abs() < 0.01,
+                "Dec at {}: got {:.6} deg, want {:.6} deg",
+                d.date,
+                got_dec,
+                d.dec_degrees
+            );
         }
     }
 

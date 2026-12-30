@@ -89,7 +89,7 @@ Derived from ECEF:
 ]
 ```
 
-Transform: ECEF → rotate by +GMST → inertial → RA = atan2(y, x), Dec = asin(z/r).
+Transform: ECEF → rotate by +GMST → TEME → GCRS (IAU 2006 precession + nutation) → RA = atan2(y, x), Dec = asin(z/r). The precession/nutation step keeps RA/Dec in the J2000-aligned geocentric celestial frame rather than the drifting true-equinox (TEME) frame.
 
 ### Horizontal positions (Az/El)
 
@@ -142,7 +142,7 @@ Server fetch requests are logged to stderr with the request datetime.
 | Method | Input | Output | Transform |
 |---|---|---|---|
 | `ecef_positions` | TEME (SGP4) | ECEF | Rotate by −GMST (pre-computed per date) |
-| `celestial_positions` | ECEF | RA/Dec | Rotate by +GMST → atan2/asin |
+| `celestial_positions` | ECEF | RA/Dec | Rotate by +GMST → TEME→GCRS → atan2/asin |
 | `horizontal_positions` | ECEF | Az/El | WGS84 → ENU → spherical |
 
 ## Testing

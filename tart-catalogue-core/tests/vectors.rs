@@ -14,7 +14,7 @@
 //! silent.
 
 use serde::Deserialize;
-use tart_catalogue_core::geo;
+use tart_catalogue_core::{frames, geo};
 use tart_catalogue_core::propagation::{self, TleRecord};
 use tart_catalogue_core::time::rotation_sin_cos;
 
@@ -41,6 +41,11 @@ struct DateEntry {
     offset_h: f64,
     teme_km: [f64; 3],
     ecef_km: [f64; 3],
+    /// Geocentric GCRS RA/Dec, hours and degrees, as computed by astropy.
+    ra_hours: f64,
+    dec_degrees: f64,
+    #[serde(default)]
+    distance_km: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +188,50 @@ fn gmst_rotation_reproduces_the_reference_ecef() {
             assert!(
                 delta < 0.5,
                 "TEME->ECEF axis {axis} at offset {}h differs by {delta:.6} km",
+                date.offset_h
+            );
+        }
+    }
+}
+
+/// The TEME -> GCRS rotation must reproduce the astropy geocentric RA/Dec
+/// (issue #17). Tolerance mirrors the Python client's celestial test:
+/// 0.01 deg (36 arcsec) on declination and RA; the analytic truncated
+/// nutation series lands at ~3 arcsec, so this is a genuine agreement, not a
+/// tolerance that hides a wrong frame.
+#[test]
+fn celestial_gcrs_matches_astropy_vectors() {
+    let v = vectors();
+
+    for date in &v.dates {
+        let gcrs = frames::teme_to_gcrs(date.teme_km, unix_secs(&date.date));
+        let (ra_hours, dec_degrees) = frames::ra_dec_from_vec(gcrs);
+
+        // Wrap the RA difference into [-12, 12) hours.
+        let d_ra = (ra_hours - date.ra_hours + 12.0).rem_euclid(24.0) - 12.0;
+        assert!(
+            d_ra.abs() < 0.01,
+            "RA at offset {}h: got {ra_hours:.6} h, expected {:.6} h (delta {:.6} h)",
+            date.offset_h,
+            date.ra_hours,
+            d_ra
+        );
+
+        let d_dec = (dec_degrees - date.dec_degrees).abs();
+        assert!(
+            d_dec < 0.01,
+            "Dec at offset {}h: got {dec_degrees:.6} deg, expected {:.6} deg (delta {d_dec:.6})",
+            date.offset_h,
+            date.dec_degrees
+        );
+
+        // The rotation is a rigid body rotation: the geocentric distance is
+        // unchanged by it, so the stored distance_km must survive too.
+        if let Some(distance_km) = date.distance_km {
+            let r = (gcrs[0] * gcrs[0] + gcrs[1] * gcrs[1] + gcrs[2] * gcrs[2]).sqrt();
+            assert!(
+                (r - distance_km).abs() < 1.0,
+                "distance at offset {}h: got {r:.3} km, expected {distance_km:.3} km",
                 date.offset_h
             );
         }
