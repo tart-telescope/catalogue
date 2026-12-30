@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.6.6
 
 ### Fixed
 - Server `FileCache`: one CelesTrak failure no longer turns into an hour of

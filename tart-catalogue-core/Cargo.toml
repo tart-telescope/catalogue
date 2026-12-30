@@ -1,6 +1,6 @@
 [package]
 name = "tart-catalogue-core"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "TLE propagation and coordinate transforms for the TART catalogue (pure computation, no I/O)"
 authors = ["Tim Molteno <tim@elec.ac.nz>"]
